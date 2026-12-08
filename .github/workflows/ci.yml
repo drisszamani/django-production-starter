@@ -1,0 +1,69 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: starter
+          POSTGRES_USER: starter
+          POSTGRES_PASSWORD: starter-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U starter -d starter"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      POSTGRES_DB: starter
+      POSTGRES_USER: starter
+      POSTGRES_PASSWORD: starter-ci
+      POSTGRES_HOST: 127.0.0.1
+      DJANGO_SETTINGS_MODULE: config.settings.test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.10.0"
+          enable-cache: false
+      - name: Install Python
+        run: uv python install 3.13
+      - name: Resolve bootstrap dependencies or install locked dependencies
+        run: |
+          if test -f uv.lock; then
+            uv sync --locked
+          else
+            uv sync
+            echo "::warning::Bootstrap only: uv.lock must be committed before merge."
+          fi
+      - name: Lint and format
+        run: |
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
+      - name: Type checking
+        run: uv run --no-sync mypy config apps tests manage.py
+      - name: Django checks and migration consistency
+        run: |
+          uv run --no-sync python manage.py check
+          uv run --no-sync python manage.py makemigrations --check --dry-run
+          uv run --no-sync python manage.py migrate --noinput
+      - name: Test
+        run: uv run --no-sync pytest
+      - name: Audit runtime dependencies
+        run: |
+          uv export --no-dev --no-hashes --no-emit-project -o runtime-requirements.txt
+          uv run --no-sync pip-audit -r runtime-requirements.txt
+      - name: Require committed lockfile
+        if: always()
+        run: |
+          git ls-files --error-unmatch uv.lock
+          uv lock --check
